@@ -71,6 +71,8 @@ import {
   toCodex,
   toCursorHooks,
   validateFormat,
+  validateConversion,
+  parseMarkdownWithFrontmatter,
   getSubtypeConfig,
   getNestedIndicator,
   getFilePatterns,
@@ -159,18 +161,16 @@ function normalizeToolsForClaude(tools: string): string {
 }
 
 function applyAgentSkillsTools(content: string, tools: string): string {
-  if (!content.startsWith('---\n')) {
-    return content;
-  }
-
-  const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  // Accept Windows and Unix frontmatter without rewriting the Markdown body.
+  const match = content.match(/^---(\r?\n)([\s\S]*?)(\r?\n)---(\r?\n)([\s\S]*)$/);
   if (!match) {
     return content;
   }
 
-  const [, frontmatterText, body] = match;
-  const lines = frontmatterText.split('\n');
-  const normalizedTools = normalizeAllowedTools(tools);
+  const [, openingEol, frontmatterText, closingEol, bodyEol, body] = match;
+  const lines = frontmatterText.split(/\r?\n/);
+  // An explicit empty override is a string, not a missing or null YAML value.
+  const normalizedTools = normalizeAllowedTools(tools) || "''";
 
   const allowedToolsIndex = lines.findIndex(line => line.startsWith('allowed-tools:'));
   if (allowedToolsIndex >= 0) {
@@ -181,7 +181,7 @@ function applyAgentSkillsTools(content: string, tools: string): string {
     lines.splice(insertAt, 0, `allowed-tools: ${normalizedTools}`);
   }
 
-  return `---\n${lines.join('\n')}\n---\n${body}`;
+  return `---${openingEol}${lines.join(openingEol)}${closingEol}---${bodyEol}${body}`;
 }
 
 function replaceLeadingDirectory(filePath: string, from: string, to: string): string {
@@ -715,7 +715,24 @@ export async function handleInstall(
     // Skip conversion for snippets - they're raw content that doesn't need format conversion
     // Skip conversion for MCP server packages targeting an MCP editor — they use the dedicated MCP install path
     const isMCPToEditor = isMCPServerPackage && MCP_EDITORS.includes(format as MCPEditor);
-    if (options.as && format && format !== pkg.format && effectiveSubtype !== 'snippet' && !isMCPToEditor) {
+    // Claude and Codex share the Agent Skills format. Avoid a lossy canonical
+    // roundtrip only when the unmodified skill fits the destination directory
+    // and no tools override (including an empty list) was explicitly requested.
+    const isClaudeToCodexSkill = options.as && pkg.format === 'claude' && pkg.subtype === 'skill' &&
+      effectiveFormat === 'codex' && effectiveSubtype === 'skill';
+    const codexSkillName = stripAuthorNamespace(pkg.name);
+    const nativeCodexSkill = isClaudeToCodexSkill && options.tools === undefined
+      ? (extractedFiles.length === 1 ? extractedFiles[0] : findMainFile(extractedFiles, pkg.format, pkg.subtype))
+      : null;
+    const nativeSkillParts = nativeCodexSkill &&
+      parseMarkdownWithFrontmatter(nativeCodexSkill.content.replace(/\r\n/g, '\n'));
+    const preserveCodexSkill = nativeSkillParts &&
+      nativeSkillParts.frontmatter.name === codexSkillName &&
+      validateConversion('codex', nativeSkillParts.frontmatter, nativeSkillParts.content, 'skill').valid;
+
+    if (preserveCodexSkill) {
+      console.log('   ✓ Preserving native Agent Skills content for Codex');
+    } else if (options.as && format && format !== pkg.format && effectiveSubtype !== 'snippet' && !isMCPToEditor) {
       console.log(`   🔄 Converting from ${pkg.format} to ${format}...`);
 
       // Find the main file to convert
@@ -765,7 +782,11 @@ export async function handleInstall(
             canonicalPkg = fromCursor(sourceContent, metadata, pkg.subtype);
             break;
           case 'claude':
-            canonicalPkg = fromClaude(sourceContent, metadata, 'claude', pkg.subtype);
+            // The Claude parser recognizes LF frontmatter. Normalize only the
+            // converted skill; compatible native files keep their original bytes.
+            canonicalPkg = fromClaude(isClaudeToCodexSkill
+              ? sourceContent.replace(/\r\n/g, '\n')
+              : sourceContent, metadata, 'claude', pkg.subtype);
             break;
           case 'windsurf':
             canonicalPkg = fromWindsurf(sourceContent, metadata);
@@ -889,9 +910,17 @@ export async function handleInstall(
             break;
           case 'codex':
             // Codex uses AGENTS.md with section-based slash commands
-            convertedContent = toCodex(canonicalPkg, options.tools
-              ? { codexConfig: { allowedTools: options.tools } }
-              : {}).content;
+            convertedContent = toCodex(canonicalPkg, {
+              codexConfig: {
+                allowedTools: options.tools,
+                // The converter normally preserves the source name for round
+                // trips. An install must use the registry package directory.
+                ...(isClaudeToCodexSkill && codexSkillName.length <= 64 &&
+                  /^[a-z0-9]+(-[a-z0-9]+)*$/.test(codexSkillName)
+                  ? { skillName: codexSkillName }
+                  : {}),
+              },
+            }).content;
             break;
           case 'generic':
             convertedContent = toCursor(canonicalPkg).content;
@@ -1376,7 +1405,7 @@ export async function handleInstall(
         }
       }
 
-      if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools) {
+      if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools !== undefined) {
         console.log(`   ⚙️  Applying Codex skill tools override...`);
         mainFile = applyAgentSkillsTools(mainFile, options.tools);
       }
@@ -1607,7 +1636,7 @@ export async function handleInstall(
         }
 
         // Apply Codex tools override to the main skill file (SKILL.md) in multi-file packages
-        if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools &&
+        if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools !== undefined &&
             (fileName === 'SKILL.md' || fileName.endsWith('/SKILL.md'))) {
           console.log(`   ⚙️  Applying Codex skill tools override (multi-file)...`);
           fileContent = applyAgentSkillsTools(fileContent, options.tools);

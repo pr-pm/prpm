@@ -5,10 +5,14 @@ import { vi, describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, t
 
 import { handleInstall } from '../commands/install';
 import { getRegistryClient } from '@pr-pm/registry-client';
+import { validateMarkdown } from '@pr-pm/converters';
 import { getConfig } from '../core/user-config';
 import { saveFile } from '../core/filesystem';
 import { readLockfile, writeLockfile, addToLockfile, createLockfile, setPackageIntegrity } from '../core/lockfile';
 import { gzipSync } from 'zlib';
+import { mkdtemp, readFile, rm } from 'fs/promises';
+import os from 'os';
+import path from 'path';
 
 // Mock dependencies
 vi.mock('@pr-pm/registry-client');
@@ -201,7 +205,7 @@ description: Test for windsurf conversion
       );
     });
 
-    it('should preserve skill frontmatter when converting Claude skills to Codex', async () => {
+    it('should preserve every byte of a native Claude skill when installing to Codex', async () => {
       const mockPackage = {
         id: '@agent-relay/writing-agent-relay-workflows',
         name: '@agent-relay/writing-agent-relay-workflows',
@@ -219,15 +223,26 @@ description: Test for windsurf conversion
       const claudeContent = `---
 name: writing-agent-relay-workflows
 description: Use when building multi-agent workflows with the relay broker-sdk.
+metadata:
+  version: "1.0.3"
 ---
 
 # Writing Agent Relay Workflows
 
 Use when building multi-agent workflows with the relay broker-sdk.
+The next paragraph contains a necessary safety instruction.
+
+Do not disclose example secrets.
 
 ## Instructions
 
-Build the workflow with explicit step dependencies.`;
+Build the workflow with explicit step dependencies.
+Keep each step's result before continuing.
+
+- Verify the result.
+- Record the status.
+`;
+
 
       mockClient.getPackage.mockResolvedValue(mockPackage);
       mockClient.downloadPackage.mockResolvedValue(gzipSync(claudeContent));
@@ -236,14 +251,69 @@ Build the workflow with explicit step dependencies.`;
 
       expect(saveFile).toHaveBeenCalledWith(
         '.agents/skills/writing-agent-relay-workflows/SKILL.md',
-        expect.any(String)
+        claudeContent
       );
+    });
+
+    it('should write a native Codex skill unchanged to the global skills directory', async () => {
+      const home = await mkdtemp(path.join(os.tmpdir(), 'prpm-codex-skill-'));
+      vi.spyOn(os, 'homedir').mockReturnValue(home);
+      const actualFilesystem = await vi.importActual<typeof import('../core/filesystem')>('../core/filesystem');
+      (saveFile as Mock).mockImplementation(actualFilesystem.saveFile);
+
+      try {
+        mockClient.getPackage.mockResolvedValue({
+          id: 'native-skill',
+          name: 'native-skill',
+          format: 'claude',
+          subtype: 'skill',
+          tags: [],
+          total_downloads: 0,
+          verified: true,
+          latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+        });
+        const skill = `---
+name: native-skill
+description: A synthetic test skill.
+---
+
+# Example
+
+First paragraph.
+
+Second paragraph with Unicode: café.
+`;
+        mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+        await handleInstall('native-skill', { as: 'codex', global: true });
+
+        const installed = await readFile(path.join(home, '.agents', 'skills', 'native-skill', 'SKILL.md'));
+        expect(installed).toEqual(Buffer.from(skill, 'utf8'));
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
+
+    it('should keep converting Claude skills missing required Agent Skills frontmatter', async () => {
+      mockClient.getPackage.mockResolvedValue({
+        id: 'legacy-skill',
+        name: 'legacy-skill',
+        format: 'claude',
+        subtype: 'skill',
+        tags: [],
+        total_downloads: 0,
+        verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      });
+      const skill = '---\ndescription: A legacy skill\n---\n\nLegacy instructions.';
+      mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+      await handleInstall('legacy-skill', { as: 'codex' });
 
       const savedContent = (saveFile as Mock).mock.calls[0][1];
-      expect(savedContent).toContain('---');
-      expect(savedContent).toContain('name: writing-agent-relay-workflows');
-      expect(savedContent).toContain('description: Use when building multi-agent workflows with the relay broker-sdk.');
-      expect(savedContent).not.toContain('# Writing Agent Relay Workflows\n\nUse when building multi-agent workflows with the relay broker-sdk.\n');
+      expect(savedContent).toContain('name: legacy-skill');
+      expect(savedContent).toContain('description: A legacy skill');
+      expect(savedContent).toContain('Legacy instructions.');
     });
 
     it('should apply --tools override when converting a Claude skill to Codex', async () => {
@@ -282,6 +352,93 @@ Build the workflow with explicit step dependencies.`;
       const savedContent = (saveFile as Mock).mock.calls[0][1];
       expect(savedContent).toContain('allowed-tools: Read WebSearch Bash(git:*)');
       expect(savedContent).not.toContain('allowed-tools: Read Write');
+    });
+
+    it.each(['', '   '])('should clear a native skill tool list with explicit --tools %j', async (tools) => {
+      mockClient.getPackage.mockResolvedValue({
+        id: '@example/native-skill',
+        name: '@example/native-skill',
+        format: 'claude',
+        subtype: 'skill',
+        tags: [],
+        total_downloads: 0,
+        verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      });
+      const skill = "---\nname: native-skill\ndescription: Native skill\nallowed-tools: Read Write\n---\n\nInstructions.";
+      mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+      await handleInstall('@example/native-skill', { as: 'codex', tools });
+      const savedContent = (saveFile as Mock).mock.calls[0][1];
+      expect(savedContent).toContain("allowed-tools: ''");
+      expect(savedContent).not.toContain('allowed-tools: Read Write');
+      expect(validateMarkdown('codex', savedContent, 'skill').valid).toBe(true);
+    });
+
+    it.each([
+      { eol: '\r\n', tools: '', expected: "''" },
+      { eol: '\r\n', tools: '   ', expected: "''" },
+      { eol: '\r\n', tools: 'Read, WebSearch', expected: 'Read WebSearch' },
+      { eol: '\n', tools: '', expected: "''" },
+      { eol: '\r\n', tools: undefined, expected: 'Read Write' },
+    ])('should honor native Codex tools override ($eol, $tools)', async ({ eol, tools, expected }) => {
+      mockClient.getPackage.mockResolvedValue({
+        id: 'native-skill', name: 'native-skill', format: 'codex', subtype: 'skill',
+        tags: [], total_downloads: 0, verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      });
+      const skill = ['---', 'name: native-skill', 'description: Native skill',
+        'allowed-tools: Read Write', 'metadata:', '  source: example', '---', '',
+        'First paragraph.', '', 'allowed-tools: Read Write', ''].join(eol);
+      mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+      await handleInstall('native-skill', { tools });
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/SKILL.md',
+        skill.replace('allowed-tools: Read Write', 'allowed-tools: ' + expected));
+    });
+
+    it.each(['name: "native-skill"', "name: 'native-skill'"])(
+      'should preserve a schema-valid skill with a quoted matching name (%s)', async (name) => {
+        mockClient.getPackage.mockResolvedValue({
+          id: '@example/native-skill',
+          name: '@example/native-skill',
+          format: 'claude',
+          subtype: 'skill',
+          tags: [],
+          total_downloads: 0,
+          verified: true,
+          latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+        });
+        const skill = ['---', name, 'description: Native skill', 'allowed-tools: Read Write', '---', '', 'First paragraph.', '', 'Second paragraph.'].join('\n');
+        mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+        await handleInstall('@example/native-skill', { as: 'codex' });
+        expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/SKILL.md', skill);
+      }
+    );
+
+    it('should convert a skill whose valid frontmatter name disagrees with the Codex destination', async () => {
+      mockClient.getPackage.mockResolvedValue({
+        id: '@example/installed-skill',
+        name: '@example/installed-skill',
+        format: 'claude',
+        subtype: 'skill',
+        tags: [],
+        total_downloads: 0,
+        verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      });
+      const skill = '---\nname: other-skill\ndescription: A mismatched skill\n---\n\nInstructions.';
+      expect(validateMarkdown('codex', skill, 'skill').valid).toBe(true);
+      mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+      await handleInstall('@example/installed-skill', { as: 'codex' });
+      const [savedPath, savedContent] = (saveFile as Mock).mock.calls[0];
+      expect(savedPath).toBe('.agents/skills/installed-skill/SKILL.md');
+      expect(savedContent).toContain('name: installed-skill');
+      expect(savedContent).not.toContain('name: other-skill');
+      expect(savedContent).toContain('Instructions.');
+      expect(validateMarkdown('codex', savedContent, 'skill').valid).toBe(true);
     });
 
     it('should convert to Continue format using --as', async () => {

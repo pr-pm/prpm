@@ -5,6 +5,7 @@ import { vi, describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, t
 
 import { handleInstall } from '../commands/install';
 import { getRegistryClient } from '@pr-pm/registry-client';
+import { validateMarkdown } from '@pr-pm/converters';
 import { getConfig } from '../core/user-config';
 import { saveFile } from '../core/filesystem';
 import { readLockfile, writeLockfile, addToLockfile, createLockfile, setPackageIntegrity } from '../core/lockfile';
@@ -228,8 +229,20 @@ describe('install command - multi-file packages', () => {
         },
       };
 
+      const skill = `---
+name: complex-skill
+description: A complex skill
+---
+
+# Main Skill File
+
+Body content here.
+Follow the second line too.
+
+See [guide](references/guide.md).
+`.replace(/\n/g, '\r\n');
       const tarGz = await createTarGz({
-        'SKILL.md': '---\nname: complex-skill\ndescription: A complex skill\n---\n\n# Main Skill File\n\nBody content here.',
+        'SKILL.md': skill,
         'helpers/utils.md': '# Utility Functions',
         'references/guide.md': '# Reference Guide',
       }, { format: 'claude', subtype: 'skill', packageName: 'complex-skill' });
@@ -242,10 +255,10 @@ describe('install command - multi-file packages', () => {
       // All three files must land in the codex skill directory
       expect(saveFile).toHaveBeenCalledTimes(3);
 
-      // Main file is converted (content regenerated) but still written as SKILL.md
+      // Native SKILL.md content and CRLF line endings remain unchanged.
       expect(saveFile).toHaveBeenCalledWith(
         '.agents/skills/complex-skill/SKILL.md',
-        expect.stringContaining('Body content here.')
+        skill
       );
 
       // Supporting files are copied verbatim, preserving subdirectories
@@ -257,6 +270,67 @@ describe('install command - multi-file packages', () => {
         '.agents/skills/complex-skill/references/guide.md',
         '# Reference Guide'
       );
+    });
+
+    it('should normalize a mismatched skill name and clear tools in a CRLF multi-file install', async () => {
+      const mockPackage = {
+        id: '@example/installed-skill',
+        name: '@example/installed-skill',
+        format: 'claude', subtype: 'skill',
+        tags: [],
+        total_downloads: 0,
+        verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      };
+      const skill = '---\r\nname: other-skill\r\ndescription: A mismatched skill\r\nallowed-tools: Read Write\r\n---\r\n\r\nInstructions.\r\n';
+      const helper = '# Help\r\n';
+      const tarGz = await createTarGz({
+        'SKILL.md': skill,
+        'references/guide.md': helper,
+      }, { format: 'claude', subtype: 'skill', packageName: 'installed-skill' });
+      mockClient.getPackage.mockResolvedValue(mockPackage);
+      mockClient.downloadPackage.mockResolvedValue(tarGz);
+
+      await handleInstall('@example/installed-skill', { as: 'codex', tools: '' });
+
+      expect(saveFile).toHaveBeenCalledTimes(2);
+      const savedContent = (saveFile as Mock).mock.calls.find(
+        ([filePath]) => filePath === '.agents/skills/installed-skill/SKILL.md'
+      )?.[1];
+      expect(savedContent).toContain('name: installed-skill');
+      expect(savedContent).toContain("allowed-tools: ''");
+      expect(savedContent).not.toContain('allowed-tools: Read Write');
+      expect(savedContent).toContain('Instructions.');
+      expect(validateMarkdown('codex', savedContent, 'skill').valid).toBe(true);
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/installed-skill/references/guide.md', helper);
+    });
+
+    it.each([
+      { tools: '', existing: true, expected: "''" },
+      { tools: 'Read, WebSearch', existing: true, expected: 'Read WebSearch' },
+      { tools: '', existing: false, expected: "''" },
+    ])('should honor native CRLF Codex multi-file tools override ($tools, $existing)', async ({ tools, existing, expected }) => {
+      const mockPackage = {
+        id: 'native-skill', name: 'native-skill', format: 'codex', subtype: 'skill',
+        tags: [], total_downloads: 0, verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      };
+      const skill = ['---', 'name: native-skill', 'description: Native skill',
+        ...(existing ? ['allowed-tools: Read Write'] : []),
+        'metadata:', '  source: example', '---', '', 'Instructions.', '',
+        'allowed-tools: Read Write', ''].join('\r\n');
+      const expectedSkill = existing
+        ? skill.replace('allowed-tools: Read Write', 'allowed-tools: ' + expected)
+        : skill.replace('description: Native skill\r\n', 'description: Native skill\r\nallowed-tools: ' + expected + '\r\n');
+      const helper = 'allowed-tools: Read Write\r\n';
+      const tarGz = await createTarGz({ 'SKILL.md': skill, 'guide.md': helper });
+      mockClient.getPackage.mockResolvedValue(mockPackage);
+      mockClient.downloadPackage.mockResolvedValue(tarGz);
+
+      await handleInstall('native-skill', { tools });
+      expect(saveFile).toHaveBeenCalledTimes(2);
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/SKILL.md', expectedSkill);
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/guide.md', helper);
     });
 
     it('should reject tampered tarballs with corrupted headers (security)', async () => {

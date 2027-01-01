@@ -565,6 +565,18 @@ Old content for my-command
       expect(result.content).toContain('allowed-tools: Bash(python:*) Read');
       expect(result.content).toContain('metadata:');
       expect(result.content).toContain('category:');
+
+      const installed = toCodex(skillPkg, {
+        codexConfig: { skillName: 'roundtrip-skill', allowedTools: '' },
+      });
+      expect(installed.content).toContain('name: roundtrip-skill');
+      expect(installed.content).not.toContain('name: original-name');
+      expect(installed.content).toContain("allowed-tools: ''");
+      expect(installed.content).not.toContain('allowed-tools: Bash(python:*) Read');
+      expect(installed.content).toContain('license: Apache-2.0');
+      expect(installed.content).toContain('compatibility: Requires python3');
+      expect(installed.content).toContain('metadata:');
+      expect(installed.content).toContain('category:');
     });
 
     it('should convert tools section to allowed-tools', () => {
