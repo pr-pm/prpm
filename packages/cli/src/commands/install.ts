@@ -71,7 +71,8 @@ import {
   toCodex,
   toCursorHooks,
   validateFormat,
-  validateMarkdown,
+  validateConversion,
+  parseMarkdownWithFrontmatter,
   getSubtypeConfig,
   getNestedIndicator,
   getFilePatterns,
@@ -171,7 +172,8 @@ function applyAgentSkillsTools(content: string, tools: string): string {
 
   const [, frontmatterText, body] = match;
   const lines = frontmatterText.split('\n');
-  const normalizedTools = normalizeAllowedTools(tools);
+  // An explicit empty override is a string, not a missing or null YAML value.
+  const normalizedTools = normalizeAllowedTools(tools) || "''";
 
   const allowedToolsIndex = lines.findIndex(line => line.startsWith('allowed-tools:'));
   if (allowedToolsIndex >= 0) {
@@ -717,13 +719,19 @@ export async function handleInstall(
     // Skip conversion for MCP server packages targeting an MCP editor — they use the dedicated MCP install path
     const isMCPToEditor = isMCPServerPackage && MCP_EDITORS.includes(format as MCPEditor);
     // Claude and Codex share the Agent Skills format. Avoid a lossy canonical
-    // roundtrip for a compatible skill unless an explicit tools override requires conversion.
-    const nativeCodexSkill = options.as && pkg.format === 'claude' && pkg.subtype === 'skill' &&
-      effectiveFormat === 'codex' && effectiveSubtype === 'skill' && !options.tools
+    // roundtrip only when the unmodified skill fits the destination directory
+    // and no tools override (including an empty list) was explicitly requested.
+    const isClaudeToCodexSkill = options.as && pkg.format === 'claude' && pkg.subtype === 'skill' &&
+      effectiveFormat === 'codex' && effectiveSubtype === 'skill';
+    const codexSkillName = stripAuthorNamespace(pkg.name);
+    const nativeCodexSkill = isClaudeToCodexSkill && options.tools === undefined
       ? (extractedFiles.length === 1 ? extractedFiles[0] : findMainFile(extractedFiles, pkg.format, pkg.subtype))
       : null;
-    const preserveCodexSkill = nativeCodexSkill &&
-      validateMarkdown('codex', nativeCodexSkill.content.replace(/\r\n/g, '\n'), 'skill').valid;
+    const nativeSkillParts = nativeCodexSkill &&
+      parseMarkdownWithFrontmatter(nativeCodexSkill.content.replace(/\r\n/g, '\n'));
+    const preserveCodexSkill = nativeSkillParts &&
+      nativeSkillParts.frontmatter.name === codexSkillName &&
+      validateConversion('codex', nativeSkillParts.frontmatter, nativeSkillParts.content, 'skill').valid;
 
     if (preserveCodexSkill) {
       console.log('   ✓ Preserving native Agent Skills content for Codex');
@@ -777,7 +785,11 @@ export async function handleInstall(
             canonicalPkg = fromCursor(sourceContent, metadata, pkg.subtype);
             break;
           case 'claude':
-            canonicalPkg = fromClaude(sourceContent, metadata, 'claude', pkg.subtype);
+            // The Claude parser recognizes LF frontmatter. Normalize only the
+            // converted skill; compatible native files keep their original bytes.
+            canonicalPkg = fromClaude(isClaudeToCodexSkill
+              ? sourceContent.replace(/\r\n/g, '\n')
+              : sourceContent, metadata, 'claude', pkg.subtype);
             break;
           case 'windsurf':
             canonicalPkg = fromWindsurf(sourceContent, metadata);
@@ -901,9 +913,17 @@ export async function handleInstall(
             break;
           case 'codex':
             // Codex uses AGENTS.md with section-based slash commands
-            convertedContent = toCodex(canonicalPkg, options.tools
-              ? { codexConfig: { allowedTools: options.tools } }
-              : {}).content;
+            convertedContent = toCodex(canonicalPkg, {
+              codexConfig: {
+                allowedTools: options.tools,
+                // The converter normally preserves the source name for round
+                // trips. An install must use the registry package directory.
+                ...(isClaudeToCodexSkill && codexSkillName.length <= 64 &&
+                  /^[a-z0-9]+(-[a-z0-9]+)*$/.test(codexSkillName)
+                  ? { skillName: codexSkillName }
+                  : {}),
+              },
+            }).content;
             break;
           case 'generic':
             convertedContent = toCursor(canonicalPkg).content;
@@ -1388,7 +1408,7 @@ export async function handleInstall(
         }
       }
 
-      if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools) {
+      if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools !== undefined) {
         console.log(`   ⚙️  Applying Codex skill tools override...`);
         mainFile = applyAgentSkillsTools(mainFile, options.tools);
       }
@@ -1619,7 +1639,7 @@ export async function handleInstall(
         }
 
         // Apply Codex tools override to the main skill file (SKILL.md) in multi-file packages
-        if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools &&
+        if (effectiveFormat === 'codex' && effectiveSubtype === 'skill' && options.tools !== undefined &&
             (fileName === 'SKILL.md' || fileName.endsWith('/SKILL.md'))) {
           console.log(`   ⚙️  Applying Codex skill tools override (multi-file)...`);
           fileContent = applyAgentSkillsTools(fileContent, options.tools);

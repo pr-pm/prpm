@@ -5,6 +5,7 @@ import { vi, describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, t
 
 import { handleInstall } from '../commands/install';
 import { getRegistryClient } from '@pr-pm/registry-client';
+import { validateMarkdown } from '@pr-pm/converters';
 import { getConfig } from '../core/user-config';
 import { saveFile } from '../core/filesystem';
 import { readLockfile, writeLockfile, addToLockfile, createLockfile, setPackageIntegrity } from '../core/lockfile';
@@ -269,6 +270,39 @@ See [guide](references/guide.md).
         '.agents/skills/complex-skill/references/guide.md',
         '# Reference Guide'
       );
+    });
+
+    it('should normalize a mismatched skill name and clear tools in a CRLF multi-file install', async () => {
+      const mockPackage = {
+        id: '@example/installed-skill',
+        name: '@example/installed-skill',
+        format: 'claude', subtype: 'skill',
+        tags: [],
+        total_downloads: 0,
+        verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      };
+      const skill = '---\r\nname: other-skill\r\ndescription: A mismatched skill\r\nallowed-tools: Read Write\r\n---\r\n\r\nInstructions.\r\n';
+      const helper = '# Help\r\n';
+      const tarGz = await createTarGz({
+        'SKILL.md': skill,
+        'references/guide.md': helper,
+      }, { format: 'claude', subtype: 'skill', packageName: 'installed-skill' });
+      mockClient.getPackage.mockResolvedValue(mockPackage);
+      mockClient.downloadPackage.mockResolvedValue(tarGz);
+
+      await handleInstall('@example/installed-skill', { as: 'codex', tools: '' });
+
+      expect(saveFile).toHaveBeenCalledTimes(2);
+      const savedContent = (saveFile as Mock).mock.calls.find(
+        ([filePath]) => filePath === '.agents/skills/installed-skill/SKILL.md'
+      )?.[1];
+      expect(savedContent).toContain('name: installed-skill');
+      expect(savedContent).toContain("allowed-tools: ''");
+      expect(savedContent).not.toContain('allowed-tools: Read Write');
+      expect(savedContent).toContain('Instructions.');
+      expect(validateMarkdown('codex', savedContent, 'skill').valid).toBe(true);
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/installed-skill/references/guide.md', helper);
     });
 
     it('should reject tampered tarballs with corrupted headers (security)', async () => {

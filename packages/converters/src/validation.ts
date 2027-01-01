@@ -234,7 +234,7 @@ export function validateConversion(
 /**
  * Parse markdown with YAML frontmatter
  */
-function parseMarkdownWithFrontmatter(markdown: string): {
+export function parseMarkdownWithFrontmatter(markdown: string): {
   frontmatter: Record<string, unknown>;
   content: string;
 } {

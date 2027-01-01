@@ -5,6 +5,7 @@ import { vi, describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, t
 
 import { handleInstall } from '../commands/install';
 import { getRegistryClient } from '@pr-pm/registry-client';
+import { validateMarkdown } from '@pr-pm/converters';
 import { getConfig } from '../core/user-config';
 import { saveFile } from '../core/filesystem';
 import { readLockfile, writeLockfile, addToLockfile, createLockfile, setPackageIntegrity } from '../core/lockfile';
@@ -351,6 +352,71 @@ Build the workflow with explicit step dependencies.`;
       const savedContent = (saveFile as Mock).mock.calls[0][1];
       expect(savedContent).toContain('allowed-tools: Read WebSearch Bash(git:*)');
       expect(savedContent).not.toContain('allowed-tools: Read Write');
+    });
+
+    it.each(['', '   '])('should clear a native skill tool list with explicit --tools %j', async (tools) => {
+      mockClient.getPackage.mockResolvedValue({
+        id: '@example/native-skill',
+        name: '@example/native-skill',
+        format: 'claude',
+        subtype: 'skill',
+        tags: [],
+        total_downloads: 0,
+        verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      });
+      const skill = "---\nname: native-skill\ndescription: Native skill\nallowed-tools: Read Write\n---\n\nInstructions.";
+      mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+      await handleInstall('@example/native-skill', { as: 'codex', tools });
+      const savedContent = (saveFile as Mock).mock.calls[0][1];
+      expect(savedContent).toContain("allowed-tools: ''");
+      expect(savedContent).not.toContain('allowed-tools: Read Write');
+      expect(validateMarkdown('codex', savedContent, 'skill').valid).toBe(true);
+    });
+
+    it.each(['name: "native-skill"', "name: 'native-skill'"])(
+      'should preserve a schema-valid skill with a quoted matching name (%s)', async (name) => {
+        mockClient.getPackage.mockResolvedValue({
+          id: '@example/native-skill',
+          name: '@example/native-skill',
+          format: 'claude',
+          subtype: 'skill',
+          tags: [],
+          total_downloads: 0,
+          verified: true,
+          latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+        });
+        const skill = ['---', name, 'description: Native skill', 'allowed-tools: Read Write', '---', '', 'First paragraph.', '', 'Second paragraph.'].join('\n');
+        mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+        await handleInstall('@example/native-skill', { as: 'codex' });
+        expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/SKILL.md', skill);
+      }
+    );
+
+    it('should convert a skill whose valid frontmatter name disagrees with the Codex destination', async () => {
+      mockClient.getPackage.mockResolvedValue({
+        id: '@example/installed-skill',
+        name: '@example/installed-skill',
+        format: 'claude',
+        subtype: 'skill',
+        tags: [],
+        total_downloads: 0,
+        verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      });
+      const skill = '---\nname: other-skill\ndescription: A mismatched skill\n---\n\nInstructions.';
+      expect(validateMarkdown('codex', skill, 'skill').valid).toBe(true);
+      mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+      await handleInstall('@example/installed-skill', { as: 'codex' });
+      const [savedPath, savedContent] = (saveFile as Mock).mock.calls[0];
+      expect(savedPath).toBe('.agents/skills/installed-skill/SKILL.md');
+      expect(savedContent).toContain('name: installed-skill');
+      expect(savedContent).not.toContain('name: other-skill');
+      expect(savedContent).toContain('Instructions.');
+      expect(validateMarkdown('codex', savedContent, 'skill').valid).toBe(true);
     });
 
     it('should convert to Continue format using --as', async () => {

@@ -38,6 +38,8 @@ export interface CodexConfig {
   forceAgentsMd?: boolean;
   /** Override allowed tools for Agent Skills outputs */
   allowedTools?: string;
+  /** Override the skill name when the caller knows the installation directory */
+  skillName?: string;
 }
 
 /**
@@ -249,7 +251,10 @@ function convertToSkillMd(
     frontmatter['allowed-tools'] = toolsSection.tools.join(' ');
   }
 
-  if (config?.allowedTools) {
+  if (config?.skillName !== undefined) {
+    frontmatter.name = config.skillName;
+  }
+  if (config?.allowedTools !== undefined) {
     frontmatter['allowed-tools'] = normalizeAllowedTools(config.allowedTools);
   }
 
