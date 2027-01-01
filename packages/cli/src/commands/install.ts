@@ -161,17 +161,14 @@ function normalizeToolsForClaude(tools: string): string {
 }
 
 function applyAgentSkillsTools(content: string, tools: string): string {
-  if (!content.startsWith('---\n')) {
-    return content;
-  }
-
-  const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  // Accept Windows and Unix frontmatter without rewriting the Markdown body.
+  const match = content.match(/^---(\r?\n)([\s\S]*?)(\r?\n)---(\r?\n)([\s\S]*)$/);
   if (!match) {
     return content;
   }
 
-  const [, frontmatterText, body] = match;
-  const lines = frontmatterText.split('\n');
+  const [, openingEol, frontmatterText, closingEol, bodyEol, body] = match;
+  const lines = frontmatterText.split(/\r?\n/);
   // An explicit empty override is a string, not a missing or null YAML value.
   const normalizedTools = normalizeAllowedTools(tools) || "''";
 
@@ -184,7 +181,7 @@ function applyAgentSkillsTools(content: string, tools: string): string {
     lines.splice(insertAt, 0, `allowed-tools: ${normalizedTools}`);
   }
 
-  return `---\n${lines.join('\n')}\n---\n${body}`;
+  return `---${openingEol}${lines.join(openingEol)}${closingEol}---${bodyEol}${body}`;
 }
 
 function replaceLeadingDirectory(filePath: string, from: string, to: string): string {

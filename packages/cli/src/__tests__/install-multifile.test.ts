@@ -305,6 +305,34 @@ See [guide](references/guide.md).
       expect(saveFile).toHaveBeenCalledWith('.agents/skills/installed-skill/references/guide.md', helper);
     });
 
+    it.each([
+      { tools: '', existing: true, expected: "''" },
+      { tools: 'Read, WebSearch', existing: true, expected: 'Read WebSearch' },
+      { tools: '', existing: false, expected: "''" },
+    ])('should honor native CRLF Codex multi-file tools override ($tools, $existing)', async ({ tools, existing, expected }) => {
+      const mockPackage = {
+        id: 'native-skill', name: 'native-skill', format: 'codex', subtype: 'skill',
+        tags: [], total_downloads: 0, verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      };
+      const skill = ['---', 'name: native-skill', 'description: Native skill',
+        ...(existing ? ['allowed-tools: Read Write'] : []),
+        'metadata:', '  source: example', '---', '', 'Instructions.', '',
+        'allowed-tools: Read Write', ''].join('\r\n');
+      const expectedSkill = existing
+        ? skill.replace('allowed-tools: Read Write', 'allowed-tools: ' + expected)
+        : skill.replace('description: Native skill\r\n', 'description: Native skill\r\nallowed-tools: ' + expected + '\r\n');
+      const helper = 'allowed-tools: Read Write\r\n';
+      const tarGz = await createTarGz({ 'SKILL.md': skill, 'guide.md': helper });
+      mockClient.getPackage.mockResolvedValue(mockPackage);
+      mockClient.downloadPackage.mockResolvedValue(tarGz);
+
+      await handleInstall('native-skill', { tools });
+      expect(saveFile).toHaveBeenCalledTimes(2);
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/SKILL.md', expectedSkill);
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/guide.md', helper);
+    });
+
     it('should reject tampered tarballs with corrupted headers (security)', async () => {
       // Security: tampered archives should be rejected with strict mode enabled
       const mockPackage = {

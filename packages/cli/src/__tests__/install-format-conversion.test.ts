@@ -375,6 +375,28 @@ Build the workflow with explicit step dependencies.`;
       expect(validateMarkdown('codex', savedContent, 'skill').valid).toBe(true);
     });
 
+    it.each([
+      { eol: '\r\n', tools: '', expected: "''" },
+      { eol: '\r\n', tools: '   ', expected: "''" },
+      { eol: '\r\n', tools: 'Read, WebSearch', expected: 'Read WebSearch' },
+      { eol: '\n', tools: '', expected: "''" },
+      { eol: '\r\n', tools: undefined, expected: 'Read Write' },
+    ])('should honor native Codex tools override ($eol, $tools)', async ({ eol, tools, expected }) => {
+      mockClient.getPackage.mockResolvedValue({
+        id: 'native-skill', name: 'native-skill', format: 'codex', subtype: 'skill',
+        tags: [], total_downloads: 0, verified: true,
+        latest_version: { version: '1.0.0', tarball_url: 'https://example.com/package.tar.gz' },
+      });
+      const skill = ['---', 'name: native-skill', 'description: Native skill',
+        'allowed-tools: Read Write', 'metadata:', '  source: example', '---', '',
+        'First paragraph.', '', 'allowed-tools: Read Write', ''].join(eol);
+      mockClient.downloadPackage.mockResolvedValue(gzipSync(skill));
+
+      await handleInstall('native-skill', { tools });
+      expect(saveFile).toHaveBeenCalledWith('.agents/skills/native-skill/SKILL.md',
+        skill.replace('allowed-tools: Read Write', 'allowed-tools: ' + expected));
+    });
+
     it.each(['name: "native-skill"', "name: 'native-skill'"])(
       'should preserve a schema-valid skill with a quoted matching name (%s)', async (name) => {
         mockClient.getPackage.mockResolvedValue({
