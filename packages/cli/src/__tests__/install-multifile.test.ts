@@ -228,8 +228,20 @@ describe('install command - multi-file packages', () => {
         },
       };
 
+      const skill = `---
+name: complex-skill
+description: A complex skill
+---
+
+# Main Skill File
+
+Body content here.
+Follow the second line too.
+
+See [guide](references/guide.md).
+`.replace(/\n/g, '\r\n');
       const tarGz = await createTarGz({
-        'SKILL.md': '---\nname: complex-skill\ndescription: A complex skill\n---\n\n# Main Skill File\n\nBody content here.',
+        'SKILL.md': skill,
         'helpers/utils.md': '# Utility Functions',
         'references/guide.md': '# Reference Guide',
       }, { format: 'claude', subtype: 'skill', packageName: 'complex-skill' });
@@ -242,10 +254,10 @@ describe('install command - multi-file packages', () => {
       // All three files must land in the codex skill directory
       expect(saveFile).toHaveBeenCalledTimes(3);
 
-      // Main file is converted (content regenerated) but still written as SKILL.md
+      // Native SKILL.md content and CRLF line endings remain unchanged.
       expect(saveFile).toHaveBeenCalledWith(
         '.agents/skills/complex-skill/SKILL.md',
-        expect.stringContaining('Body content here.')
+        skill
       );
 
       // Supporting files are copied verbatim, preserving subdirectories

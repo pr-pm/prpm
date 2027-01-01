@@ -1,7 +1,8 @@
 # Codex Format Specification
 
 **File Locations:**
-- Skills: `.agents/skills/{skill-name}/SKILL.md`
+- Skills (project): `.agents/skills/{skill-name}/SKILL.md`
+- Skills (global): `~/.agents/skills/{skill-name}/SKILL.md`
 - Agents/Subagents (project): `.codex/agents/*.toml`
 - Agents/Subagents (global): `~/.codex/agents/*.toml`
 - Rules/Instructions: `AGENTS.md`
@@ -18,6 +19,12 @@ OpenAI Codex CLI supports multiple format types for configuring AI agent behavio
 2. **Agents/Subagents**: TOML configuration files that define specialized agent roles for multi-agent workflows
 3. **Rules**: Project-level instructions via AGENTS.md
 4. **Slash Commands**: Custom commands via `.opencommands/`
+
+## Installing Claude skills in Codex
+
+`prpm install <skill> --as codex` preserves the original `SKILL.md` when it already conforms to the shared Agent Skills format and no explicit `--tools` override is requested. This keeps the skill's frontmatter, Markdown instructions, and references intact. Skills requiring conversion still use the existing converter.
+
+With `--global`, PRPM installs skills under `~/.agents/skills/`, the documented [Codex user skills directory](https://developers.openai.com/codex/skills). A second copy or symlink in `~/.codex/skills/` is not needed.
 
 ## Subagent TOML Format
 

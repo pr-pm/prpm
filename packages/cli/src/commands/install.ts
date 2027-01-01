@@ -71,6 +71,7 @@ import {
   toCodex,
   toCursorHooks,
   validateFormat,
+  validateMarkdown,
   getSubtypeConfig,
   getNestedIndicator,
   getFilePatterns,
@@ -715,7 +716,18 @@ export async function handleInstall(
     // Skip conversion for snippets - they're raw content that doesn't need format conversion
     // Skip conversion for MCP server packages targeting an MCP editor — they use the dedicated MCP install path
     const isMCPToEditor = isMCPServerPackage && MCP_EDITORS.includes(format as MCPEditor);
-    if (options.as && format && format !== pkg.format && effectiveSubtype !== 'snippet' && !isMCPToEditor) {
+    // Claude and Codex share the Agent Skills format. Avoid a lossy canonical
+    // roundtrip for a compatible skill unless an explicit tools override requires conversion.
+    const nativeCodexSkill = options.as && pkg.format === 'claude' && pkg.subtype === 'skill' &&
+      effectiveFormat === 'codex' && effectiveSubtype === 'skill' && !options.tools
+      ? (extractedFiles.length === 1 ? extractedFiles[0] : findMainFile(extractedFiles, pkg.format, pkg.subtype))
+      : null;
+    const preserveCodexSkill = nativeCodexSkill &&
+      validateMarkdown('codex', nativeCodexSkill.content.replace(/\r\n/g, '\n'), 'skill').valid;
+
+    if (preserveCodexSkill) {
+      console.log('   ✓ Preserving native Agent Skills content for Codex');
+    } else if (options.as && format && format !== pkg.format && effectiveSubtype !== 'snippet' && !isMCPToEditor) {
       console.log(`   🔄 Converting from ${pkg.format} to ${format}...`);
 
       // Find the main file to convert
